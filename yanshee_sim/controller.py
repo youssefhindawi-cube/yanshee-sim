@@ -2213,12 +2213,12 @@ class Controller:
 
             def run(a):
                 head = self.sim.model.body("NeckLR").id
-                with self.sim._lock:
-                    self.sim.data.xfrc_applied[head] = [force_n * dx, force_n * dy, 0, 0, 0, 0]
                 try:
                     t_end = time.monotonic() + seconds
                     while time.monotonic() < t_end and not a.stop.is_set():
-                        time.sleep(0.02)
+                        with self.sim._lock:  # re-asserted every few ms: the MuJoCo viewer window clears xfrc_applied on every frame it draws
+                            self.sim.data.xfrc_applied[head] = [force_n * dx, force_n * dy, 0, 0, 0, 0]
+                        time.sleep(0.002)
                 finally:
                     with self.sim._lock:
                         self.sim.data.xfrc_applied[head] = 0

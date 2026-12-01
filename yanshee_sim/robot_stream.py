@@ -41,6 +41,7 @@ import glob
 import json
 import math
 import os
+import shutil
 import statistics
 import subprocess
 import threading
@@ -462,6 +463,25 @@ def launch_command(args, path=REMOTE_PATH, pid_path=PID_PATH, python="python2"):
             f"2>/dev/null; then kill $old; sleep 0.5; fi; exec {python} -u {path} " + " ".join(args))
 
 
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")  # the robot clone on this laptop (clone/run_clone.sh)
+CLONE_LOG_DIR = os.environ.get("CLONE_LOG_DIR", "/tmp/yanshee_clone")  # the clone's /tmp/log, bound by enter_clone.sh
+
+
+def clone_launcher(log_dir=CLONE_LOG_DIR):
+    """A RobotStream launcher for the robot clone: the node runs inside the clone (clone/enter_clone.sh, the robot's
+    ROS Kinetic under QEMU) instead of over ssh to the robot. The node's source goes to the folder the clone sees as
+    /tmp/log; everything else (the protocol over stdin/stdout, the watchdog, the REST relay) is unchanged."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    enter = os.path.join(root, "clone", "enter_clone.sh")
+
+    def launch(args):
+        os.makedirs(log_dir, exist_ok=True)
+        with open(os.path.join(log_dir, "yanshee_stream.py"), "w") as f:
+            f.write(NODE_SOURCE)
+        return [enter, "bash", "-c", launch_command(args, path="/tmp/log/yanshee_stream.py", pid_path="/tmp/log/yanshee_stream.pid")]
+    return launch
+
+
 def _node_source():
     """What runs on the robot: yanshee_sim/balance.py, the servo table, then REMOTE."""
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "balance.py")) as f:
@@ -505,6 +525,10 @@ class RobotStream:
         self._env, self.host, self.user = env, host, user
         self.session = session or time.strftime("%Y%m%d_%H%M%S")
         args = [str(float(enc_hz)), self.session, ROBOT_LOG_DIR, str(int(rest_port)), str(float(watchdog_s))]
+        self.clone_dir = None  # set when the "robot" is the clone on this laptop: its files are under this folder
+        if launcher is None and host.split(":")[0] in LOCAL_HOSTS:
+            launcher = clone_launcher()
+            self.clone_dir = os.environ.get("CLONE_DIR") or os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "robot_clone")
         if launcher is None:
             up = subprocess.run(self._ssh + [f"cat > {REMOTE_PATH}"], input=NODE_SOURCE, text=True, env=env, timeout=30,
                                 capture_output=True)
@@ -705,6 +729,11 @@ class RobotStream:
         """Copy the robot's log of this link to dest_dir (scp). Returns the local path."""
         if not self.robot_log:
             raise RuntimeError("no robot log yet")
+        if self.clone_dir:  # the clone's files are on this disk
+            os.makedirs(dest_dir, exist_ok=True)
+            local = os.path.join(dest_dir, os.path.basename(self.robot_log))
+            shutil.copyfile(os.path.join(self.clone_dir, self.robot_log.lstrip("/")), local)
+            return local
         return fetch(self.host, self.robot_log, dest_dir, user=self.user, env=self._env)
 
     def close(self):

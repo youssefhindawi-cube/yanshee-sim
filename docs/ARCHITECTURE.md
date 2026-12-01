@@ -293,3 +293,36 @@ Safety UX:
 Everything must pass headless with `MUJOCO_GL=egl`: `python3 -m pytest -q tests`, or each `python3 tests/test_*.py`.
 `tests/pytest.ini` blocks the unrelated `dash` pytest plugin (installed in the user's site-packages, it needs flask and
 stopped pytest at startup).
+
+## 7. The robot clone (`clone/`)
+
+The clone runs the robot's copied filesystem (`../robot_clone`, see README section 18) on the laptop and lets the
+robot's own software move the simulator. Three pieces:
+
+- **`clone/enter_clone.sh`**: an unprivileged user namespace (`unshare -Urmpf`) with the host's `/dev` and `/sys`
+  bound in, a private `/proc`, `/tmp` and `/run`, the host folder `/tmp/yanshee_clone` bound as `/tmp/log`, and a
+  chroot into the copy. ARM binaries run through QEMU user-mode emulation registered in `binfmt_misc`
+  (`qemu-user-static`). The ROS environment is sourced and `ROS_MASTER_URI` is `localhost:11311`; the clone shares
+  the host's network, so the REST server (9090) and the ROS master are reachable from the laptop.
+- **`clone/inside/fake_hal.py`** (Python 2, runs inside): the servo driver's stand-in. It advertises the 27 `hal_*`
+  services and publishes the 9 topics the real hal does (the list came from the robot's ROS graph), in the formats
+  the callers parse (hex angle strings, 20 ms tick runtimes, 2-hex-char results, `.hts` paths in the motion status),
+  and keeps one TCP connection (newline-delimited JSON, 127.0.0.1:17777) to the bridge for everything that touches the
+  body: frames from `/hal_angles_set`, servo sets and reads, the IMU at 19 Hz, motions by name. It also models what
+  the simulator has no physics for: the battery (from the bridge), LEDs, versions, the serial number, calibration
+  offsets, the low-battery lockout, shutdown, and the fall manager (a fallen posture held 1 s, the gait "up" goal,
+  GetupRear or GetupFront, quiet during its own motions). `clone/HAL_COVERAGE.md` is the item-by-item table.
+- **`clone/sim_bridge.py`** (Python 3, on the laptop): owns one `SimRobot` and serves the fake hal. Gait frames go to
+  the simulator's servo targets without the 200 ms YanAPI clamp (`SimRobot._send`, as `appwalk.py` does), motions by
+  name are the clone's own `.hts` files played with `motion.play` (repeats, loops, speed), the battery is a
+  `SimBattery` draining with servo effort or the file `battery.json`, and `--stall` emulates hal's servo lock. Test
+  hooks are files in the log folder (`battery.json`, `button`, `tip`), read once a second by a housekeeping thread.
+
+`clone/run_clone.sh` starts the bridge, then inside the clone `roslaunch /tmp/clone/yanshee_clone.launch` (apollo,
+gait, move, sysconfig, feedback) and the fake hal. `RobotStream` (section 2) recognises a local host and launches
+its node through `enter_clone.sh` instead of ssh (`clone_launcher`), so the GUI's link, watchdog, relay and logs run
+against the clone unchanged; the log copy comes from the clone's folder instead of scp.
+
+What the clone cannot stand in for: the real servo and IMU timing (the simulator's delay model does), the Pi's speed
+(QEMU differs both ways), the hardware-only nodes (vision, voice, Bluetooth, the STM32), the v2 `.layers` motions.
+

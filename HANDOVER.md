@@ -68,7 +68,9 @@ startup.
 
 ## 3. How to run it
 
-All commands from the repository root.
+All commands from the repository root. There are four ways to run the system (the plain simulator, the real robot,
+the robot clone, the fake REST robot); README section 1, "The four ways to run it", compares them and says what each
+one can and cannot tell you. The commands below are the first two.
 
 ### Simulator only (no robot)
 
@@ -90,8 +92,8 @@ Every robot command passes the safety gate (limits, self-collision, speed cap, b
 ### With the robot
 
 ```bash
-python3 tools/find_robot.py                        # finds the robot by MAC, confirms REST + ssh, remembers ~/.yanshee_robot_ip
-python3 tools/find_robot.py --vnc                  # also opens its desktop in RealVNC Viewer (login pi)
+python3 tools/find_robot.py                        # finds the robot by MAC (IPv4, or IPv6 when the router gave it no address), confirms REST + ssh, remembers ~/.yanshee_robot_ip
+python3 tools/find_robot.py --vnc                  # also opens its desktop in RealVNC Viewer, logged in by itself (pi / raspberry saved in the viewer once)
 python3 tools/robot_setup.py --ip IP --status      # boot service present? (power saving off, clock synced)
 python3 scripts/mirror.py from-robot --ip IP       # FIRST on any new or recalibrated robot: the sim copies the robot
 python3 scripts/web_gui.py --ip IP                 # GUI connected; switch to Robot or Both in the page
@@ -102,7 +104,8 @@ python3 tools/fetch_robot_logs.py --ip IP          # copy /home/pi/yanshee_logs/
 python3 tools/sim2real_report.py                   # compare the robot's log with the sim shadow of the session
 ```
 
-Desktop launchers on the development laptop: `~/Desktop/Find Yanshee Robot.desktop` and `Yanshee Robot Screen.desktop`.
+Desktop launchers on the development laptop: `~/Desktop/Find Yanshee Robot.desktop` and `Yanshee Robot Screen.desktop`
+(`~/Desktop/yanshee_robot_screen.sh`: finds the robot and opens its screen without asking for the login).
 
 ### A robot session, step by step
 
@@ -154,7 +157,13 @@ Code map (package `yanshee_sim/`):
 
 Tools worth knowing: `tools/extract_appwalk.py` (robot log to walk tables), `tools/sim2real_replay.py` (replay robot
 walks in the sim, `--sweep` for model fitting), `tools/build_models.py` (Webots JSON to MJCF, URDF, STL),
-`tools/getup_lab.py`, `tools/record_gait_topics.py` (ROS topic recorder on the robot, parked task).
+`tools/getup_lab.py`, `tools/record_gait_topics.py` (records on the robot what the REST server sends the walking program,
+with the robot-clock offset measured first; run on 9 Nov 2026, result in docs/SIM2REAL_FINDINGS.md), `tools/find_robot.py`
+(the robot on the network, IPv4 or IPv6 link-local, its screen in RealVNC with the saved login).
+
+The clone (`clone/`, section 6b): `run_clone.sh` / `stop_clone.sh` / `enter_clone.sh`, `sim_bridge.py` on the laptop,
+`inside/fake_hal.py` inside the clone, `HAL_COVERAGE.md` (what of the servo driver is reproduced), the copy scripts
+`clone_robot.sh`, `usb_copy_on_robot.sh`, `watch_usb_copy.sh`.
 
 Data: `robot_dump/` holds every measurement and robot log (24 MB, **git-ignored on purpose**: it contains UBTECH
 vision source and office photos). Ask the previous owner for a copy; nothing in the code requires it.
@@ -189,6 +198,18 @@ vision source and office photos). Ask the previous owner for a copy; nothing in 
 - **Face-down get-up fails on mats** (pikes forward). Smooth hard floor for the stand.
 - The app-made `.hts` files contain `LeftHipFB = 171`, one past the documented limit; `motion["clamped"]` tells you.
 - Keep sessions under about an hour of continuous servo use (manual's recommendation).
+- **The gait node is driven by a service, not a topic.** REST `/apollo` publishes the request on `/MoveAction/goal`,
+  the `/move` state machine checks four hal services and calls the gait node's `/operation_cmd` with the same JSON.
+  Measured 9 Nov: goal +102 ms, first gait frame +741 ms (about 550 ms of that is the first-walk preparation: hal
+  reset, a fixed 0.5 s sleep, the crouch), REST reply +458 ms. hal's servo runtimes are **20 ms ticks** (the REST
+  server divides milliseconds by 20); a servo-set result is 2 hex chars per servo, 00 = ok.
+- **A plain speed-2 walk fell the robot backwards on 9 Nov** (un-ramped, from standing, battery 68 %, straight off
+  the charger; the same command worked nine times on 2 Nov). Treat every first walk after standing as a fall risk
+  until the repeat test says why.
+- **The robot can be on the Wi-Fi with no IPv4 address** (the office router offered one that another device held).
+  `tools/find_robot.py` finds it over IPv6; ssh and VNC work, REST does not until a lease arrives.
+- **The MuJoCo viewer window clears externally applied forces every frame it draws**: anything that pushes the
+  simulated robot (the GUI's Tip over, the clone's `tip` hook) must re-apply the force while it pushes. Fixed in both.
 
 ---
 
@@ -196,29 +217,60 @@ vision source and office photos). Ask the previous owner for a copy; nothing in 
 
 From `docs/ROBOT_SESSION_PLAN.md` (To do) and the test plan artifact:
 
-1. **Show network**: travel router on channel 1 or 11, laptop wired, repeat `tools/latency_test.py --seconds 300`.
-2. **Face-down get-ups**: more trials watching the hip-roll encoders after `Base_GetupF`; confirm the stand-wide and
+1. **The 9 Nov fall at speed 2**: the same plain walk (speed 2, un-ramped, from standing) three times with the
+   battery full and three at about 60 %, catcher ready, IMU pitch watched in the first 2 s. Nothing on the command
+   path before this is understood.
+2. **Show network**: travel router on channel 1 or 11, laptop wired, repeat `tools/latency_test.py --seconds 300`.
+3. **Face-down get-ups**: more trials watching the hip-roll encoders after `Base_GetupF`; confirm the stand-wide and
    step-in sequence never locks.
-3. **Standing push test of the retuned balance** (`YANSHEE_ROBOT_BALANCE=1`), then a 3 s balanced walk with a catcher.
-4. **More AppWalk recordings**: backward-left never settled into a cycle; speeds 3 and 4 missing; more stops per
+4. **Standing push test of the retuned balance** (`YANSHEE_ROBOT_BALANCE=1`), then a 3 s balanced walk with a catcher.
+5. **More AppWalk recordings**: backward-left never settled into a cycle; speeds 3 and 4 missing; more stops per
    direction. Then `python3 tools/extract_appwalk.py`.
-5. **Sim speed**: the sim walks 1.5 times too fast (11 vs 7.4 cm/s) and tips replaying two diagonals; next model
+6. **Sim speed**: the sim walks 1.5 times too fast (11 vs 7.4 cm/s) and tips replaying two diagonals; the next model
    refit leans toward higher joint damping (`tools/sim2real_replay.py --sweep`).
-6. **Walk commands without the REST server** (parked task 5): run `tools/record_gait_topics.py --ip IP --walk 2`
-   with the robot on the floor and someone next to it, then let the link node publish `/motion_planning_speed`
-   directly and re-measure latency.
-7. Remaining test-plan rows: D1, D4 to D6, D8, B7, E2 to E4, sections F (arms while walking), G, H, I (endurance).
-8. Decide fall management for the show (firmware get-up vs ours) after the checks above.
-9. Exhibition content itself (presentation script, face recognition of team members, gestures while Q talks) is not in
-   this repository yet; the technical plan artifact lists the tasks.
+7. **The command path, on the clone first** (no robot needed): `tools/record_gait_topics.py --ip 127.0.0.1 --walk 2`
+   against `clone/run_clone.sh`, then let the link node call the gait node's `/operation_cmd` directly (skipping the
+   REST server and the state machine, 100-150 ms per command), measure the gain there, and only then on the robot.
+   Cheap wins to try on the clone too: the Pi's CPU governor at `performance`, the four updater processes and the
+   vision nodes off at boot.
+8. Remaining test-plan rows: D1, D4 to D6, D8, B7, E2 to E4, sections F (arms while walking), G, H, I (endurance).
+9. Decide fall management for the show (firmware get-up vs ours) after the checks above.
+10. Exhibition content itself (presentation script, face recognition of team members, gestures while Q talks) is not
+    in this repository yet; the technical plan artifact lists the tasks.
 
 ---
+
+## 6b. The robot clone (9 Nov 2026)
+
+`../robot_clone/` is the robot's whole filesystem (8.2 GB, copied on 9 Nov with `clone/usb_copy_on_robot.sh` onto a
+USB stick in the robot in 21 minutes; `clone/clone_robot.sh` does it over Wi-Fi in about 1.5 hours; `README_CLONE.md`
+inside says what is where). Next to it: `../robot_clone_sdcard/` (a bit-exact image of the SD card's 3 GB UBTECH
+recovery partition, the settings partition, the partition table and the boot config: the restore point) and
+`robot_clone/ROS_RUNTIME_20261109/` (the robot's live ROS graph: 188 services and 70 topics with their definitions,
+the parameter server, the nodes' environment and process list). None of this is in git.
+
+`clone/run_clone.sh --viewer` (terminal 1, the robot; then the GUI with `--ip 127.0.0.1 --mode robot` in terminal 2:
+README section 18, "Running the clone, step by step") runs the copy as an ARM Raspbian under QEMU in an unprivileged chroot (no sudo):
+UBTECH's REST server, move state machine, gait generator, sysconfig and feedback start unchanged on the robot's own
+ROS Kinetic; `clone/inside/fake_hal.py` replaces the servo driver (all 27 services and 9 topics in the callers' exact
+formats, the fall manager, the low-battery lockout, limp and work modes, the robot's version strings and offsets) and
+forwards every command and read to `clone/sim_bridge.py`, which drives one MuJoCo robot. Then the GUI at
+`--ip 127.0.0.1 --mode robot` drives the clone as the robot, its link node launched inside the clone; any REST client
+works too. `clone/stop_clone.sh` ends it all; `clone/enter_clone.sh` is a shell inside. Test hooks: `battery.json`,
+`button` and `tip` in `/tmp/yanshee_clone/`; `sim_bridge.py --stall` adds hal's servo lock. README section 1 ("The
+four ways to run it") compares the clone with the plain simulator, the real robot and the fake REST robot;
+section 18 has the details; `clone/HAL_COVERAGE.md` what the fake reproduces and what it cannot (`.layers` v2
+motions, music, energy-saving mode). Verified on 9 Nov: a REST walk through the real state machine and gait node,
+GetupRear from the robot's own file, servo set/read/modes, LEDs, the low-battery refusal, a push and the fake fall
+manager standing the robot up. This is where the command path is measured and shortened before anything changes on
+the robot, and where our link node and GUI meet the real firmware's logic without the hardware.
 
 ## 7. Git and conventions
 
 - Remote: `git@github-cube:youssefhindawi-cube/yanshee-sim.git` (GitHub `youssefhindawi-cube/yanshee-sim`). Ask the
   owner to add you as a collaborator, then clone with a plain `git@github.com:` URL on your machine.
-- Last commit at handover: `7265aaa` (tools/record_gait_topics.py). Working tree clean except `robot_dump/`.
+- Last commit at handover: `b544d59` (9 Nov, the IPv6 finder and the gait recorder); the clone (`clone/`,
+  `tests/test_clone.py`, the link's clone launcher, the Tip over fix) was added the same evening.
 - Never commit `robot_dump/`, `external/` or anything with office photos. Force pushes are not used.
 - Every behaviour change comes with a test in `tests/` and a line in `README.md` section 13; sim-to-real findings go to
   `docs/SIM2REAL_FINDINGS.md` with the date and the `robot_dump` file they came from.

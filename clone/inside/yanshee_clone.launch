@@ -1,0 +1,10 @@
+<launch>
+  <!-- The robot's own nodes that the clone runs unchanged: the REST server, the move state machine and the walk
+       generator, with their parameters from the robot's launch files. hal is not here: clone/inside/fake_hal.py
+       stands in for it and talks to the MuJoCo simulator on the laptop. -->
+  <include file="$(find apollo)/launch/apollo.launch"/>
+  <include file="$(find gait)/launch/gait.launch"/>
+  <include file="$(find move)/launch/move.launch"/>
+  <include file="$(find sysconfig)/launch/sysconfig.launch"/>
+  <include file="$(find feedback)/launch/feedback.launch"/>
+</launch>

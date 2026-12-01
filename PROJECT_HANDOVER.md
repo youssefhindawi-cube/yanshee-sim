@@ -16,7 +16,7 @@ Read both before the first robot session.
 
 | Repository | GitHub | Purpose | State at handover |
 |---|---|---|---|
-| `yanshee_sim` | `youssefhindawi-cube/yanshee-sim` | Move the robot safely: sim first, then the real robot through a safety gate | 201 tests pass; walking, turns, watchdog, get-up and speed ramp verified on the robot on 2 Nov 2026 |
+| `yanshee_sim` | `youssefhindawi-cube/yanshee-sim` | Move the robot safely: sim first, then the real robot through a safety gate; since 9 Nov also the robot clone (the robot's own software on the laptop, driving the simulator) | 220 tests pass; walking, turns, watchdog, get-up and speed ramp verified on the robot on 2 Nov 2026; the clone verified against the real REST server and state machine on 9 Nov |
 | `llm_model` | `youssefhindawi-cube/yanshee-llm-model` | Make the robot hear and answer in Egyptian Arabic | Live pipeline works end to end on the robot's own mic and speakers (4 Nov 2026); brain is keyword matching, no LLM yet |
 
 They are independent today. The planned join is "gestures while Q talks": `llm_model` produces the spoken reply,
@@ -39,6 +39,8 @@ once, note that a second full ssh handshake starves the Pi's audio (see `llm_mod
 | `yanshee robot/` | The official material: manual (`yanshee.pdf`), SDK and examples (`yanshee/`, `YanAPI.py`), the 411-page course, OTA package, and two digests written from them: `YANSHEE_KNOWLEDGE_BASE.md` and `YANSHEE_COURSE_DIGEST.md` (copies also in `yanshee_sim/knowledge/`). |
 | `humanoids robots/` | Market research and RFQs for other robots (UBTECH Cruzr, Walker C1, Unitree, AgiBot), a comparison deck and `Cube_Robot_Handover.pdf`. Not needed for the Yanshee show. |
 | `cube design/` | STL files of the "Q Robot" shell design. |
+| `robot_clone/` | The robot's whole filesystem, copied 9 Nov 2026 (8.2 GB; `README_CLONE.md` inside; `ROS_RUNTIME_20261109/` the live ROS graph). `yanshee_sim/clone/` runs it under QEMU as the robot clone. Not in git. |
+| `robot_clone_sdcard/` | The SD card's recovery partition image (3 GB), settings image, partition table and boot config: the restore point. Not in git. |
 | `reports/`, `research_notes/` | Prior-work survey for the longer-term "expert knowledge twin" idea (the Yanshee as capture hardware for a digital twin of a professor). Separate from the exhibition. |
 
 ## Planning pages (private artifacts; share from the page's menu)
@@ -49,6 +51,7 @@ once, note that a second full ssh handshake starves the Pi's audio (see `llm_mod
 - Wi-Fi setup card: https://claude.ai/artifact/BqDEeddY2eqashYtfKQ4Yr
 - Handling guide (where to hold the robot, IMU postures): https://claude.ai/artifact/DneKcUR3E36bps9Fqiim8j
 - Fall recovery test: https://claude.ai/artifact/WCCUDnLxZ5tTT2AT7L3kjk
+- The Yanshee Clone, a plain-language explanation of the robot clone: https://claude.ai/artifact/2jywRvxJVYeEJRuh2bWrii
 
 ## The five rules
 

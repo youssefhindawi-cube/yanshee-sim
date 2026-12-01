@@ -389,3 +389,38 @@ arrived during the get-up and was refused (rc 2). A plain speed-2 start, un-ramp
 (robot fresh off the charger, about 8.0 V); today the battery was 68 % (7.76 V) and the robot had been on the charger
 until a minute before. Open: repeat the same walk with the battery full and at 60 %, three times each, watching the
 IMU pitch in the first 2 s, before any work on the command path.
+
+## The robot clone (9 Nov 2026, evening): the robot's software on the laptop
+
+With the robot away, its copied filesystem runs on the laptop under QEMU (`clone/`, README section 18): UBTECH's REST
+server, move state machine and gait generator unchanged, a fake hal (`clone/inside/fake_hal.py`) in place of the servo
+driver, the MuJoCo robot as the body. Facts about hal learnt while building the fake, from the callers' code
+(`robot_dump/move_src/`, the REST server's controllers) and the robot's own logs:
+
+- hal's servo runtimes are **20 ms ticks**: the REST server divides its milliseconds by 20 before `hal_servo_set`, the
+  move node's "adjust posture" sends 10 (= 200 ms). A servo-set result is 2 hex chars per servo, **00 = ok**, which the
+  REST server turns into the per-servo `true`/`false`.
+- `hal_servo_read` type 0 returns 17 x 4 hex chars (angles), type 1 switches the listed ids to program (limp) mode,
+  type 2 returns the modes (01 work, 02 program); ids are 2 decimal digits, 01..17 in the servo order of `servos.py`.
+- `hal_version_read`: type 0 is the STM32 board, "HW1.1_2021082316" (the REST server refuses the gait below the
+  string "HW1.1", code 22001); type 1 the servo firmware "dc.24.4.12"; type 2 the serial number.
+- `hal_move_status` names the running motion by its full `.hts` path; the REST server crashes (500) on a bare name.
+- `hal_robot_fall` is 1 only while hal's own fall manager is handling a fall: a robot merely lying down reads 0,
+  otherwise the move node (which checks it first) would refuse the very get-up that stands it up.
+- The fall manager's sequence (hal log of the 9 Nov walk): "start to fall detection", 1.0 s later "fall detection,
+  and ready to raise up", `fall_level` 2 for a fall on the back, a gait "up" goal published on `/MoveAction/goal`
+  while a walk runs, then GetupRear (8 s). It does not trigger during a motion hal plays itself.
+- `sysconfig_status_get` belongs to the `networkconfig` node, not hal; bit 0x02 is the low battery that the REST
+  server reports as "lowbattery" (code 6). The REST server also refuses a camera-LED "breath" by itself (code 131).
+
+Two things the clone found in our own code: gait frames sent through `SimRobot.set_servos_angles` are clamped to
+200 ms like YanAPI's, which smoothed the 20 ms walk into steps on the spot (the bridge now uses the raw `_send`, as
+`appwalk.py` always did); and the MuJoCo viewer window clears `data.xfrc_applied` on every frame it draws, so the GUI's
+Tip over did nothing with the window open (it re-applies the force every few milliseconds now, as the clone's `tip`
+hook does).
+
+Verified on the clone through the real REST server and state machine: a speed-2 walk (crouch, 200 frames at exactly
+20 ms, knees swinging 31 deg, torso pitch 81-110 deg), GetupRear from the robot's own file, servo set with per-servo
+results, limp and work modes, LEDs, the low-battery refusal of walks and motions, a 9 N push to the back and the fake
+fall manager standing the robot up two seconds later. What the clone does not reproduce is in `clone/HAL_COVERAGE.md`.
+

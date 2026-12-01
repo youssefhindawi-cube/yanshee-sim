@@ -227,6 +227,13 @@ Done on the robot on 2 Nov 2026 (office, smooth floor, `robot_dump/*_20261102_*.
 
 Still open:
 
+- **The 9 Nov speed-2 fall**: a plain un-ramped speed-2 walk from standing fell the robot backwards 1.4 s in (battery
+  68 %, just off the charger; hal's fall manager stood it up). Repeat it three times with a full battery and three at
+  about 60 %, catcher ready, watching the IMU pitch in the first 2 s, before any work on the command path.
+- **The command path, on the robot clone first** (`clone/run_clone.sh`, README section 18, no robot needed): record
+  with `tools/record_gait_topics.py --ip 127.0.0.1 --walk 2`, let the link node call `/operation_cmd` directly and
+  measure the gain there; then the same on the robot with a catcher.
+
 - **More AppWalk recordings**: every direction has one walk since 2 Nov 2026 (forward 4); more walks per direction,
   stopping at different moments, make the table's stops complete, and walks at the show's speed are still to record
   (then `python3 tools/extract_appwalk.py`). The simulator falls replaying two of the diagonals the robot walked
