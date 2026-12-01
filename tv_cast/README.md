@@ -29,10 +29,11 @@ with the robot (Raspberry Pi, Raspbian Stretch, Python 3.5) at `192.168.89.80`.
 - **Turn the TV on by hand.** Network wake was tested and is **not reliable on this TV**: Wake-on-LAN
   (the magic packet) is ignored, and the Samsung remote-API power key (`KEY_POWER` over the WebSocket) only
   worked dependably from the laptop's `websocket-client` library, not from the robot's standard-library client
-  (the TV's standby WebSocket session would not stay up). The code still carries best-effort `--wake-mac` /
-  `--wake-token` / `samsung_power_key` / `--pair` for anyone who wants to pursue it, but the service does not
-  rely on them. In practice: power the TV on (remote or button), then start the cast — the robot discovers it
-  and plays within its `--wait` window.
+  (root cause: the robot's TLS stack — Raspbian Stretch, old OpenSSL — does not negotiate reliably with the
+  TV's remote-API port 8002; the connection drops mid-handshake, where the laptop's modern stack is stable).
+  The code still carries best-effort `--wake-mac` / `--wake-token` / `samsung_power_key` / `--pair` for anyone
+  who wants to pursue it, but the service does not rely on them. In practice: power the TV on (remote or button),
+  then start the cast — the robot discovers it and plays within its `--wait` window.
 
 ## Robot casts to the TV (the main use)
 

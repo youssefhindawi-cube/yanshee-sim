@@ -231,19 +231,69 @@ def _ws_wait_connect(sock, timeout=12):
             raise IOError("unauthorized")
     raise IOError("no connect event")
 
-def samsung_power_key(ip, token, name=WAKE_NAME):
-    """Send KEY_POWER over the Samsung WebSocket, after the session is established. Pure stdlib."""
+def _ws_ctrl(opcode, payload=b""):
+    """A masked client control/text frame."""
+    hdr = bytearray([0x80 | opcode])
+    n = len(payload)
+    mask = os.urandom(4)
+    if n < 126:
+        hdr.append(0x80 | n)
+    else:
+        hdr.append(0x80 | 126); hdr += struct.pack(">H", n)
+    hdr += mask
+    return bytes(hdr) + bytes(payload[i] ^ mask[i % 4] for i in range(n))
+
+def samsung_power_key(ip, token, name=WAKE_NAME, hold=12):
+    """Send KEY_POWER over the Samsung WebSocket and hold the session (answering the TV's
+    keepalive pings) so the command is processed. Pure stdlib. Returns True if a key was sent."""
+    KEY = (b'{"method":"ms.remote.control","params":{"Cmd":"Click",'
+           b'"DataOfCmd":"KEY_POWER","Option":"false","TypeOfRemote":"SendRemoteKey"}}')
     try:
-        sock = _ws_connect(ip, token, name)
-        _ws_wait_connect(sock, timeout=12)  # wait for the session before sending a key
-        cmd = ('{"method":"ms.remote.control","params":{"Cmd":"Click",'
-               '"DataOfCmd":"KEY_POWER","Option":"false","TypeOfRemote":"SendRemoteKey"}}').encode()
-        sock.send(_ws_frame(cmd))
-        time.sleep(0.6)
-        sock.close()
-        return True
+        sock = _ws_connect(ip, token, name, timeout=8)
     except Exception:
         return False
+    sent = False
+    buf = getattr(sock, "_ws_buf", b"")
+    end = time.time() + hold
+    try:
+        while time.time() < end:
+            sock.settimeout(1.5)
+            try:
+                buf += sock.recv(2048)
+            except socket.timeout:
+                pass
+            # parse whole frames out of buf
+            while len(buf) >= 2:
+                op = buf[0] & 0x0f
+                ln = buf[1] & 0x7f
+                hl = 2
+                if ln == 126:
+                    if len(buf) < 4:
+                        break
+                    ln = struct.unpack(">H", buf[2:4])[0]; hl = 4
+                elif ln == 127:
+                    if len(buf) < 10:
+                        break
+                    ln = struct.unpack(">Q", buf[2:10])[0]; hl = 10
+                if len(buf) < hl + ln:
+                    break
+                payload = buf[hl:hl + ln]; buf = buf[hl + ln:]
+                if op == 0x9:              # ping -> pong (keeps the session alive)
+                    sock.send(_ws_ctrl(0xA, payload))
+                elif op == 0x1 and not sent:   # session text -> send the power key
+                    sock.send(_ws_frame(KEY)); sent = True
+            if not sent and time.time() > end - hold + 3:
+                sock.send(_ws_frame(KEY)); sent = True  # fall back: send anyway after 3s
+            if tcp_open(ip, 9197):         # TV finished turning on
+                break
+        sock.close()
+        return sent
+    except Exception:
+        try:
+            sock.close()
+        except Exception:
+            pass
+        return sent
 
 def samsung_pair(ip, name=WAKE_NAME, timeout=60):
     """Pair this client with the TV (TV must be ON; user approves the on-screen prompt).
