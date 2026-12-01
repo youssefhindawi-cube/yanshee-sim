@@ -763,8 +763,9 @@ so for anything that must be dependable we send a **video** rather than still im
   or double-click a desktop launcher made from `tv_cast/laptop/scan-tv.desktop`.
 - The robot finds the TV itself: the caster runs with `--tv auto`, so a changed DHCP address does not matter;
   `--wait 120` lets it wait for the TV to appear while it boots.
-- Turn the TV on by hand. Network wake is not reliable on this TV (Wake-on-LAN is ignored; the API power key
-  only works from the laptop library, not the robot). Power it on with the remote or button, then cast.
+- The robot can wake the TV (Wake-on-LAN is ignored by this TV, but the remote API works). Pair the robot once
+  with `ssh pi@raspberrypi.local 'python3 ~/rcast.py --pair --tv auto'` and approve the prompt on the TV; the
+  caster then wakes it from standby automatically before casting. Without a token it waits for a manual power-on.
 - No pairing is needed for DLNA. (The separate `tv_cast/laptop/tv-open` tool does pair with the Samsung remote
   API, but browser launch is blocked on this model, so it is not used for the slideshow.)
 

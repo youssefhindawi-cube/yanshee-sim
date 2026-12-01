@@ -1,15 +1,14 @@
 [Unit]
-Description=Robot casts a slideshow to the TV over DLNA (finds the TV itself, plays once)
+Description=Robot wakes and casts a slideshow to the TV over DLNA (plays once)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=pi
-# --tv auto discovers the Samsung TV's current IP (survives DHCP changes).
-# --wait 120: if the TV is still off/booting, wait up to 2 minutes for it to come up, then cast.
-# (Network wake is unreliable on this TV: Wake-on-LAN is ignored and the API wake only works
-#  from the laptop library, not the robot. Turn the TV on by hand, then start this.)
+# --tv auto: find the TV's current IP. If it is in standby, wake it via the remote API
+# using the paired token in /home/pi/.tv-token (pair once: rcast.py --pair). --wait 120:
+# give it time to turn on, then cast the slideshow once.
 ExecStart=/usr/bin/python3 /home/pi/rcast.py /home/pi/robot-slideshow.mp4 --tv auto --wait 120
 Restart=no
 

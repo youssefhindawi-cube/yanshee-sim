@@ -26,14 +26,15 @@ with the robot (Raspberry Pi, Raspbian Stretch, Python 3.5) at `192.168.89.80`.
 - **The robot finds the TV itself:** `rcast.py --tv auto` (the default, used by the service) discovers the
   Samsung TV's current IP, so a changed DHCP address does not matter. No need to edit the service when the
   address changes. `--wait N` makes it wait up to N seconds for the TV to appear (e.g. while it boots).
-- **Turn the TV on by hand.** Network wake was tested and is **not reliable on this TV**: Wake-on-LAN
-  (the magic packet) is ignored, and the Samsung remote-API power key (`KEY_POWER` over the WebSocket) only
-  worked dependably from the laptop's `websocket-client` library, not from the robot's standard-library client
-  (root cause: the robot's TLS stack — Raspbian Stretch, old OpenSSL — does not negotiate reliably with the
-  TV's remote-API port 8002; the connection drops mid-handshake, where the laptop's modern stack is stable).
-  The code still carries best-effort `--wake-mac` / `--wake-token` / `samsung_power_key` / `--pair` for anyone
-  who wants to pursue it, but the service does not rely on them. In practice: power the TV on (remote or button),
-  then start the cast — the robot discovers it and plays within its `--wait` window.
+- **The robot can wake the TV.** Wake-on-LAN does not work on this TV, but the Samsung remote API does.
+  Pair the robot once (TV on, approve the on-screen prompt):
+
+        ssh pi@raspberrypi.local 'python3 ~/rcast.py --pair --tv auto'
+
+  That saves a token to `~/.tv-token` on the robot. After that, if the TV is in standby the caster wakes it
+  automatically (`samsung_power_key` over the WebSocket, using the token) before casting. Requirements: the
+  TV in network standby (not switched off at the wall) with its network-standby setting on, and the robot and
+  TV on the same network. If the token is missing, it falls back to waiting (`--wait N`) for a manual power-on.
 
 ## Robot casts to the TV (the main use)
 

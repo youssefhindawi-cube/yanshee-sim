@@ -142,7 +142,7 @@ def send_wol(mac):
         except Exception:
             pass
 
-WAKE_NAME = "YansheeCast"   # the robot's own client name for the Samsung remote API
+WAKE_NAME = "YansheeRobot"   # the robot's own client name for the Samsung remote API
 
 def _ws_frame(payload):
     """A masked client text frame (WebSocket, RFC 6455)."""
@@ -170,8 +170,8 @@ def _ws_connect(ip, token, name, timeout=8):
     if token:
         path += "&token=%s" % token
     key = _b64.b64encode(os.urandom(16)).decode()
-    sock.send(("GET %s HTTP/1.1\r\nHost: %s:8002\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-               "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n") % (path, ip, key))
+    sock.sendall((("GET %s HTTP/1.1\r\nHost: %s:8002\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+               "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n") % (path, ip, key)).encode())
     sock.settimeout(timeout)
     data = b""
     while b"\r\n\r\n" not in data:
@@ -279,11 +279,11 @@ def samsung_power_key(ip, token, name=WAKE_NAME, hold=12):
                     break
                 payload = buf[hl:hl + ln]; buf = buf[hl + ln:]
                 if op == 0x9:              # ping -> pong (keeps the session alive)
-                    sock.send(_ws_ctrl(0xA, payload))
+                    sock.sendall(_ws_ctrl(0xA, payload))
                 elif op == 0x1 and not sent:   # session text -> send the power key
-                    sock.send(_ws_frame(KEY)); sent = True
+                    sock.sendall(_ws_frame(KEY)); sent = True
             if not sent and time.time() > end - hold + 3:
-                sock.send(_ws_frame(KEY)); sent = True  # fall back: send anyway after 3s
+                sock.sendall(_ws_frame(KEY)); sent = True  # fall back: send anyway after 3s
             if tcp_open(ip, 9197):         # TV finished turning on
                 break
         sock.close()
