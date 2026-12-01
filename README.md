@@ -44,6 +44,7 @@ The design of the relay controller, REST client, web server and page is in
 15. [Accuracy, limits and what the documents say](#15-accuracy-limits-and-what-the-documents-say)
 16. [Troubleshooting](#16-troubleshooting)
 17. [Repository layout](#17-repository-layout)
+18. [The robot clone: the robot's own software on the laptop](#18-the-robot-clone-the-robots-own-software-on-the-laptop)
 
 ---
 
@@ -73,6 +74,33 @@ python3 scripts/web_gui.py --ip 192.168.3.13                # GUI connected to t
 python3 scripts/play_motion.py motions/wave_right.json --real --ip 192.168.3.13 --speed 0.5   # run a checked motion, slowly
 python3 tools/robot_checks.py latency --ip 192.168.3.13     # REST round-trip times (first of the measurements in docs/ROBOT_SESSION_PLAN.md)
 ```
+
+### The four ways to run it, and what each one tests
+
+The GUI (`scripts/web_gui.py`) is the same program in every case; what differs is **what sits behind it** and therefore
+what a test with it proves. Pick one; do not run two of them side by side and expect them to be connected (two
+simulators would drift apart within seconds).
+
+| | 1. Simulator | 2. Real robot | 3. The robot clone | 4. Fake REST robot |
+|---|---|---|---|---|
+| Start | `python3 scripts/web_gui.py --viewer` | `python3 scripts/web_gui.py --ip ROBOT_IP --mode robot` | Two terminals, in this order: `clone/run_clone.sh --viewer` (the robot), wait for "robot nodes up", then `python3 scripts/web_gui.py --ip 127.0.0.1 --mode robot` (the GUI); step by step in [section 18](#18-the-robot-clone-the-robots-own-software-on-the-laptop) | `python3 tests/fake_robot.py --port 9191 &`, then `python3 scripts/web_gui.py --ip 127.0.0.1:9191 --mode robot` |
+| Page mode | Sim | Robot (or Both: the simulator mirrors the robot) | Robot | Robot |
+| What is behind the GUI | Our Python: the relay controller drives a MuJoCo robot directly | The Yanshee over Wi-Fi: its REST server, move state machine, gait generator, hal driver, servos | UBTECH's own REST server, move state machine and gait generator, run unchanged from the robot's copied filesystem under QEMU on this laptop; our fake hal in place of the servo driver | A small Python server that answers like the robot's REST API, with no physics |
+| What moves | The simulated robot, by our own code: the recorded firmware walk played back (`appwalk.py`), our get-ups, our safety gate | The real robot | The simulated robot, by the robot's own software: the real gait frames at 50 Hz, the real state machine's reset and crouch, the robot's own `.hts` motions; joint angles and IMU read back from that same simulator | Nothing: it only replies |
+| Good for | Motions, poses, the GUI itself, balance and get-up work, anything that needs physics but not the firmware | The truth, with a catcher | The robot's command path (REST server, state machine, gait node) and the driver's behaviour (fall manager, low battery, limp, stall) without the hardware; our link node, GUI and tools against the real firmware's logic | GUI and controller tests with injected faults (`--battery 20`, `--refuse`, `--slow 5`), fast and deterministic |
+| Cannot tell you | How the firmware behaves, real servo and IMU timing, whether it tips on the real floor | Anything without the robot in the room | Real servo/IMU timing (the simulator's delay model stands in), the robot's speed (QEMU differs), camera, voice, Bluetooth, the v2 `.layers` motions, whether it tips on the real floor | Anything about motion or physics |
+| Ports used | 8080 | 8080 here, 9090 and ssh on the robot | 8080 (GUI), 9090 (the clone's REST server), 11311 (its ROS master), 17777 (the simulator bridge) | 8080, 9191 |
+
+How to think about 3 versus 1: in the plain simulator the walking you see is our playback of frames once recorded
+from the robot; in the clone the frames are produced live by the robot's own gait generator from the robot's own
+command path, so a change to that path (or to our link node that drives it) is tested against the real logic. In both,
+the physics is the same MuJoCo model with the same servo and IMU delay model (robot.py), so neither replaces a test
+on the real floor. Section 18 describes the clone; `clone/HAL_COVERAGE.md` says exactly what of the servo driver the
+fake reproduces.
+
+If you start the GUI with `--ip 127.0.0.1` before the clone is up, it cannot reach port 9090 and starts in Sim mode
+(method 1), which looks similar on the page but is not the clone: wait for `run_clone.sh` to print "robot nodes up"
+first.
 
 ---
 
@@ -375,6 +403,34 @@ Prints median, 95%, 99%, worst and the replies over 100 ms (stalls) for each, th
 (signal, bitrate, channel, power saving) and saves `robot_dump/latency_test_<stamp>.json`. `--move` needs the GUI
 disconnected and the robot standing still; it times from the robot's own log, so no network is in that number.
 `--relay` (GUI disconnected too: one robot link at a time) also gives the REST server's own time on the robot.
+
+### `tools/find_robot.py` — where is the robot?
+
+```bash
+python3 tools/find_robot.py            # the robot's IP by its Wi-Fi MAC: last address, raspberrypi.local, then a ping sweep; REST and ssh checked
+python3 tools/find_robot.py --vnc      # ... and its desktop in RealVNC Viewer, logged in by itself once a connection was saved there
+python3 tools/find_robot.py --json     # one JSON line for other tools (clone/clone_robot.sh uses it)
+```
+
+The address is remembered in `~/.yanshee_robot_ip`. A robot the router gave no IPv4 address (9 Nov 2026: it offered
+one another device held) is still found: `raspberrypi.local` answers over IPv6 and the neighbour table confirms the
+MAC; ssh and VNC work over that address, the REST server does not (it is IPv4-only). The Desktop launchers *Find
+Yanshee Robot* and *Yanshee Robot Screen* (`~/Desktop/yanshee_robot_screen.sh`) run it. The VNC login is `pi` /
+`raspberry` (the hostname `raspberrypi` is not the password).
+
+### `tools/record_gait_topics.py` — what the REST server sends the walking program
+
+```bash
+python3 tools/record_gait_topics.py --ip IP --walk 2 --seconds 16     # one 4 s walk at speed 2 over REST, the gait node's topics recorded on the robot
+python3 tools/record_gait_topics.py --ip 127.0.0.1:19090 --ssh fe80::...%wlo1 --walk 2   # REST through an ssh tunnel, ssh over IPv6
+python3 tools/record_gait_topics.py --ip 127.0.0.1 --walk 2 --seconds 16   # the same against the robot clone (section 18)
+```
+
+A Python 2 node on the robot logs `/motion_planning_speed`, `/teleopkey`, `/MoveAction/goal` and `/result` and the
+gait frames on `/hal_angles_set`; the tool measures the robot-clock offset over ssh first and reports every delay on
+the robot's clock (command → goal → first frame). Result of 9 Nov 2026: the gait node is driven by the `/operation_cmd`
+service through the `/move` state machine, not by a topic (docs/SIM2REAL_FINDINGS.md, "What the REST server sends the
+gait").
 
 ### `tools/tune_gait.py` — tune SwayStep (archived)
 
@@ -703,8 +759,12 @@ so for anything that must be dependable we send a **video** rather than still im
 
 - Put the **robot and the TV on the same network** (both were on `192.168.89.x`). The TV must be a DLNA
   renderer (any Samsung Smart TV is). Note its IP; the control port is `9197`.
-- Find TVs on the network from the laptop without connecting: `avahi-browse -a -r -t` (look for the Samsung
-  entry), or an SSDP search. The test TV is `192.168.89.9`.
+- Find TVs on the network: run `tv_cast/laptop/scan-tv` (lists each TV's current IP, model and cast command),
+  or double-click a desktop launcher made from `tv_cast/laptop/scan-tv.desktop`.
+- The robot finds the TV itself: the caster runs with `--tv auto`, so a changed DHCP address does not matter.
+- Waking the TV over the network: the service sends a Wake-on-LAN packet (`--wake-mac`). This works only if the
+  TV's network-standby setting is on (Samsung: *Settings → General → Network → Expert Settings → Power On with
+  Mobile*) and the TV is in standby, not switched fully off; otherwise turn it on by hand.
 - No pairing is needed for DLNA. (The separate `tv_cast/laptop/tv-open` tool does pair with the Samsung remote
   API, but browser launch is blocked on this model, so it is not used for the slideshow.)
 
@@ -774,9 +834,10 @@ Then `python3 tools/build_models.py && python3 tests/test_models.py`. Don't edit
 | `tests/test_find_robot.py` | `tools/find_robot.py` without the robot: the laptop's networks (virtual ones skipped, big ones capped), the ARP and IPv6 neighbour parsing, the mDNS reply, the saved RealVNC connection and the viewer config it writes, the CLI |
 | `tests/test_robot_setup.py` | `tools/robot_setup.py`: the three files it installs on the Pi parse and carry the marker it uninstalls by |
 | `tests/test_latency.py` | `tools/latency_test.py` without the robot: the link echo and REST timing locally, ping, Wi-Fi parsing (`iw` and `iwconfig`), the command -> servo timing from a robot log |
+| `tests/test_clone.py` | The robot clone's laptop side without the clone: the simulator bridge (frames, reads, motions by name with repeats, the battery file, the stall emulation, the socket) and the fake hal with ROS stubbed (the 27 services, hal's hex strings and tick units, frames from the gait, sensors and versions, motions and their status, low battery and shutdown, the fall manager, the button hook), the link's clone launcher |
 | `tests/test_yanapi_sim.py` | `run_in_sim.py`'s simulated YanAPI (official examples run unchanged), `record_real_motion.py`, `pose_editor.py`, `view.py` |
 
-`python3 -m pytest -q tests` runs all 205 (7 minutes, headless with `MUJOCO_GL=egl`); `python3 tests/test_NAME.py`
+`python3 -m pytest -q tests` runs all 220 (7 minutes, headless with `MUJOCO_GL=egl`); `python3 tests/test_NAME.py`
 runs one file. `tests/fake_robot.py` is the fake Yanshee REST server behind the robot tests; run it by hand for GUI
 work without hardware (`--battery 20`, `--refuse`, `--slow 5` inject errors).
 
@@ -849,14 +910,99 @@ work without hardware (`--battery 20`, `--refuse`, `--slow 5` inject errors).
 | `yanshee_sim/` | Python package: `robot.py` (sim and real backends, emulated IMU), `rest.py` (REST client, gentle gait stop), `controller.py` (relay controller and safety gate), `sim_extras.py` (renderer, LEDs, sim built-ins, `SimGait`, sim battery), `motion.py`, `hts.py` (the robot's motion format), `mirror.py`, `servos.py`, `yanapi_sim.py` (fake YanAPI) |
 | `yanshee_sim/web/` | Web GUI: `server.py` (FastAPI) and `static/` (`index.html`, `app.js`, `style.css`) |
 | `scripts/` | `web_gui.py`, `view.py`, `play_motion.py`, `pose_editor.py`, `mirror.py`, `run_in_sim.py`, `record_real_motion.py` |
-| `tools/` | `build_models.py` (Webots JSON → MJCF + URDF + STL), `tune_gait.py` + `gait_tuning.json` (the walk's tuning), `tune_getup.py` (searches the physics for a get-up motion), `robot_checks.py` (measurements on the real robot) |
+| `tools/` | `build_models.py` (Webots JSON → MJCF + URDF + STL), `tune_gait.py` + `gait_tuning.json` (the walk's tuning), `tune_getup.py` (searches the physics for a get-up motion), `robot_checks.py` (measurements on the real robot); `find_robot.py` (the robot on the network, IPv4 or IPv6, its screen in RealVNC), `latency_test.py`, `robot_setup.py` + `robot_setup/` (the Pi's boot settings), `record_gait_topics.py`, `fetch_robot_logs.py`, `sim2real_report.py`, `sim2real_replay.py`, `walk_stats.py`, `getup_lab.py` |
 | `model/` | Generated MuJoCo model (`scene.xml` is the entry point) |
 | `ros2_ws/src/yanshee_description/` | ROS 2 package: URDF, meshes, launch, RViz config |
 | `motions/` | Motion files; `recorded/` for motions copied from the robot, `builtin/` the approximate sim versions of its parametric built-ins |
 | `robot_dump/` | Created by the robot tools: measurement JSON files, robot logs, the Pi's `.hts` motions (git-ignored as a whole: it holds photos and UBTECH source) |
 | `source_model/robot.json` | Webots Yanshee model (Git LFS) from [Yanshee-Serenade/Yanshee-RL-Unity](https://github.com/Yanshee-Serenade/Yanshee-RL-Unity); that repository has no licence file, so ask its authors before redistributing |
 | `tests/` | Tests ([section 14](#14-tests)), `fake_robot.py` (fake Yanshee REST server) and `data/` (the motion list captured from a real robot) |
+| `clone/` | The robot clone ([section 18](#18-the-robot-clone-the-robots-own-software-on-the-laptop)): `run_clone.sh`, `stop_clone.sh`, `enter_clone.sh` (the ARM chroot under QEMU), `sim_bridge.py` (the simulator side), `inside/fake_hal.py` (the servo driver's stand-in, run inside) and `inside/yanshee_clone.launch`, `HAL_COVERAGE.md`; the copy scripts `clone_robot.sh` (rsync over Wi-Fi), `usb_copy_on_robot.sh` and `watch_usb_copy.sh` (a USB stick in the robot) |
 | `tv_cast/` | Cast images/video/web pages to a DLNA TV, and the robot's slideshow caster ([section 12](#12-cast-a-slideshow-to-a-tv)): `robot/` (Python-3.5 `rcast.py` + systemd unit), `laptop/` (helper tools), `deploy/`, `build/` |
 | `knowledge/` | Yanshee knowledge base, course digest and online resources |
 | `docs/` | `ARCHITECTURE.md` (design of the controller, REST client, server and page), `ROBOT_SESSION_PLAN.md` (the first session with the robot), images |
 | `GIT_GUIDE.md` | How to commit and push to this repo (multi-account setup) |
+
+---
+
+## 18. The robot clone: the robot's own software on the laptop
+
+(The table in section 1, "The four ways to run it", places the clone next to the plain simulator, the real robot and
+the fake REST robot.)
+
+`robot_clone/` (next to this repository, not in git: 8.2 GB copied from the robot on 9 Nov 2026, see its
+`README_CLONE.md`) is the robot's filesystem. `clone/` runs it on the laptop as an ARM Raspbian under QEMU user-mode
+emulation in an unprivileged chroot (no sudo): UBTECH's REST server (`apollo`), move state machine (`move.py`), walk
+generator (`gait_node`, a compiled ARM binary), sysconfig and feedback nodes start unchanged from the clone's own
+files on the robot's ROS Kinetic. Only the servo driver `hal`, which needs the robot's STM32, is replaced by
+`clone/inside/fake_hal.py`: the same 27 services and topics, forwarding every servo command and sensor read to
+`clone/sim_bridge.py` on the laptop, which drives a `SimRobot`. The robot's firmware walk then moves the simulated
+robot exactly as it moves the real one, and everything that talks to the robot talks to the clone unchanged.
+
+### Running the clone, step by step
+
+The clone has two halves, started in two terminals, in this order. With the real robot the first half is the robot
+itself, already running because it is switched on; with the clone it is a program you start.
+
+**Terminal 1: start the robot.**
+
+```bash
+clone/run_clone.sh --viewer
+```
+
+It starts the simulator bridge (the MuJoCo window is the robot's body), then inside the clone the robot's ROS master,
+REST server, move state machine, gait generator, sysconfig and feedback, then the fake hal. Wait about 40 seconds for
+these two lines:
+
+```
+robot nodes up: /apollo /gait_node /move /rosout /sysconfig /feedback_node
+REST server: http://127.0.0.1:9090/v1/  (battery: curl -s http://127.0.0.1:9090/v1/devices/battery)
+```
+
+From now on the laptop answers like the robot on port 9090. Leave this terminal running; Ctrl-C there stops the
+whole clone.
+
+**Terminal 2: start the GUI and point it at that robot.**
+
+```bash
+python3 scripts/web_gui.py --ip 127.0.0.1 --mode robot
+```
+
+This is the same command as for the real robot, with the laptop's own address in place of the robot's. Open
+`http://localhost:8080/` and use the page in Robot mode: walks, turns, built-in motions, Get up, servos, LEDs. The
+GUI's link node is launched inside the clone (the code recognises the local address) instead of over ssh, so the
+watchdog, the relay and the logs run as with the robot. Ctrl-C stops the GUI only.
+
+**Instead of the GUI**, any REST or YanAPI client works against `http://127.0.0.1:9090/v1/`, for example
+`curl -s http://127.0.0.1:9090/v1/devices/battery` or `python3 tools/record_gait_topics.py --ip 127.0.0.1 --walk 2`.
+
+**Looking inside and stopping.**
+
+```bash
+clone/enter_clone.sh                             # a shell inside the clone: rosnode list, rosservice call /hal_battery_read, the robot's Python 2
+clone/enter_clone.sh rostopic hz /hal_angles_set # one command inside
+clone/stop_clone.sh                              # stop everything the clone started, if Ctrl-C did not
+```
+
+**Mistakes that look like success.** Starting terminal 2 before terminal 1 has printed "robot nodes up": the GUI
+cannot reach port 9090 and starts in Sim mode, our plain simulator, which looks similar on the page but involves none
+of the robot's software. Running `web_gui.py` without `--ip` while the clone is up: two independent simulators side
+by side, not connected. Running two clones: the second one fails on the busy ports 9090 and 11311.
+
+**Options of `run_clone.sh`** (passed on to the bridge): `--viewer` the MuJoCo window, `--fixed` the torso held in
+the air, `--battery 60` the simulated battery's starting percent, `--stall` hal's servo lock emulated.
+
+Requirements: `qemu-user-static` and `binfmt-support` (Ubuntu packages; `/proc/sys/fs/binfmt_misc/qemu-arm` must
+exist), unprivileged user namespaces (Ubuntu 22.04 default), the clone at `../robot_clone` (or `CLONE_DIR`). Logs:
+`/tmp/yanshee_clone/` (the clone sees it as `/tmp/log`) and the nodes' own logs in `robot_clone/root/.ros/log/`.
+
+`clone/HAL_COVERAGE.md` lists every service, topic and behaviour of the real hal, who calls it, and what the fake does
+(faithful, approximate, or missing: the `.layers` v2 motions, music, the energy-saving mode). Test hooks: `battery.json`,
+`button` and `tip` in `/tmp/yanshee_clone/` set the battery, press the button or push the robot over; `sim_bridge.py
+--stall` adds hal's servo lock.
+
+What it is for: measuring and shortening the robot's command path (REST server, state machine, gait node: section
+"What the REST server sends the gait" in docs/SIM2REAL_FINDINGS.md) without touching the robot, and testing our
+link node, GUI and tools against the real firmware's behaviour. What it is not: the servo and IMU timing of the
+real robot (those come from the simulator's delay model), the robot's speed (QEMU runs the Python nodes slower than
+the Pi in places, faster in others), and the hardware-only nodes (vision, voice, Bluetooth, the STM32).

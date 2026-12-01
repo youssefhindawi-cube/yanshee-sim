@@ -18,6 +18,19 @@ with the robot (Raspberry Pi, Raspbian Stretch, Python 3.5) at `192.168.89.80`.
 - **The TV's photo viewer is flaky.** Direct image display works but can get stuck after repeated pushes.
   For anything that must be dependable (an exhibition), use the **video** path, which never got stuck.
 
+## Finding the TV, and waking it
+
+- **Scan from the laptop:** run `laptop/scan-tv` (or double-click a desktop launcher made from
+  `laptop/scan-tv.desktop`). It lists every Samsung / DLNA TV on the network with its current IP and the
+  cast command. It is read-only and takes a few seconds.
+- **The robot finds the TV itself:** `rcast.py --tv auto` (the default, used by the service) discovers the
+  Samsung TV's current IP, so a changed DHCP address does not matter. No need to edit the service when the
+  address changes.
+- **Waking the TV over the network:** `rcast.py --wake-mac <MAC>` sends a Wake-on-LAN packet first and waits
+  (`--wait N` seconds) for the TV to boot. This only works if the TV's network-standby setting is on
+  (on this Samsung: *Settings → General → Network → Expert Settings → Power On with Mobile*, enabled) and the
+  TV is in standby, not switched fully off. With that setting off, turn the TV on by hand.
+
 ## Robot casts to the TV (the main use)
 
 The robot streams a prebuilt slideshow video to the TV. It needs no extra packages: the caster is a
@@ -54,8 +67,10 @@ app), then start the service again.
 ## Files
 
 ### robot/ (runs on the Yanshee, Python 3.5, stdlib only)
-- `rcast.py` — DLNA video caster. `rcast.py <file> --tv <ip> [--loop] [--daemon]`. Default plays once and exits.
-- `rcast-slideshow.service` — systemd unit. Play once, manual start, not enabled on boot.
+- `rcast.py` — DLNA video caster. `rcast.py <file> [--tv auto|<ip>] [--wake-mac <MAC>] [--wait N] [--loop] [--daemon]`.
+  Default: discovers the TV, plays once and exits.
+- `rcast-slideshow.service` — systemd unit. Finds the TV (`--tv auto`), wakes it (`--wake-mac`), plays once,
+  manual start, not enabled on boot.
 
 ### laptop/ (helpers for the laptop; most need Python 3.6+, some need ffmpeg or Firefox)
 - `tvcast` — one app: web control panel + CLI for an image slideshow, a video, etc.
@@ -65,6 +80,8 @@ app), then start the service again.
 - `tv-scroll` — turn a long web page into a slow auto-scroll video and play it.
 - `tv-web` — render a web page to a still image and show it (no browser login on the TV).
 - `tv-open` — Samsung remote-control API (pairs with a token); browser launch is blocked on the 2024 model.
+- `scan-tv` — list Samsung / DLNA TVs on the network (IP, model, cast command). `scan-tv-window` runs it and
+  pauses; `scan-tv.desktop` is a desktop launcher (edit the path, copy to `~/Desktop`, mark it trusted).
 
 ### deploy/ and build/
 - `deploy/robot-deploy.sh` — copy the caster + video to the robot and install the service.

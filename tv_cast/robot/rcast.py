@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 # rcast - minimal DLNA video caster, Python 3.5 compatible (for the Yanshee / Raspbian Stretch).
 # Serves one video file over HTTP and tells the TV to play it; --loop repeats it.
-import sys, os, re, socket, threading, time, html, argparse, urllib.request
+#
+# Finds the TV by itself: with --tv auto (the default) it discovers the Samsung TV on the
+# network, so a changed DHCP address does not matter. With --wake-mac it first sends a
+# Wake-on-LAN packet and waits for the TV to come up (needs the TV's network-standby /
+# "Power On with Mobile" setting enabled).
+import sys, os, re, socket, threading, time, html, argparse, urllib.request, ipaddress, struct, json
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 
@@ -16,8 +21,154 @@ def local_ip(host):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.connect((host, 9197)); return s.getsockname()[0]
+    except Exception:
+        return "0.0.0.0"
     finally:
         s.close()
+
+# ---------- TV discovery / wake ----------
+
+def tcp_open(ip, port, timeout=0.6):
+    s = socket.socket(); s.settimeout(timeout)
+    try:
+        return s.connect_ex((ip, port)) == 0
+    except Exception:
+        return False
+    finally:
+        s.close()
+
+def is_samsung_tv(ip):
+    try:
+        with urllib.request.urlopen("http://%s:8001/api/v2/" % ip, timeout=3) as r:
+            body = r.read().decode("utf-8", "ignore")
+        import json
+        d = json.loads(body).get("device", {})
+        return bool(d.get("modelName") or "samsung" in (d.get("type", "") + d.get("name", "")).lower())
+    except Exception:
+        return False
+
+def iface_subnets():
+    out = os.popen("ip -o -4 addr show scope global 2>/dev/null").read()
+    nets = []
+    for line in out.splitlines():
+        m = re.search(r"\d+:\s+(\S+)\s+inet\s+([0-9.]+)/(\d+)", line)
+        if not m:
+            continue
+        iface, ip, pfx = m.group(1), m.group(2), int(m.group(3))
+        if iface.startswith(("docker", "br-", "veth", "virbr", "tailscale", "lo")):
+            continue
+        nets.append((ip, int(pfx)))
+    return nets
+
+def discover_tv(timeout=6):
+    """Return the current IP of a Samsung TV on the network, or None."""
+    # 1) SSDP M-SEARCH for media renderers, then confirm via port 8001.
+    hits = set()
+    for ip, pfx in iface_subnets():
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            except Exception:
+                pass
+            s.bind(("", 1900))
+            import struct
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                         struct.pack("4s4s", socket.inet_aton("239.255.255.250"), socket.inet_aton(ip)))
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
+            s.settimeout(1)
+            for _ in range(2):
+                s.sendto(('M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n'
+                          'MAN: "ssdp:discover"\r\nMX: 2\r\n'
+                          'ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n').encode(),
+                         ("239.255.255.250", 1900))
+            end = time.time() + min(3, timeout)
+            while time.time() < end:
+                try:
+                    d, a = s.recvfrom(4096)
+                    if d.startswith(b"HTTP/1.1 200"):
+                        hits.add(a[0])
+                except socket.timeout:
+                    continue
+            s.close()
+        except Exception:
+            pass
+    for ip in sorted(hits):
+        if is_samsung_tv(ip):
+            return ip
+    # 2) Fallback: probe port 8001 across the local subnet(s).
+    targets = []
+    for ip, pfx in iface_subnets():
+        try:
+            net = ipaddress.ip_network("%s/%d" % (ip, pfx), strict=False)
+            if net.num_addresses <= 1024:
+                targets += [str(h) for h in net.hosts()]
+        except Exception:
+            pass
+    found = []
+    lock = threading.Lock()
+    def probe(ip):
+        if tcp_open(ip, 8001):
+            with lock:
+                found.append(ip)
+    th = []
+    for t in targets:
+        x = threading.Thread(target=probe, args=(t,)); x.start(); th.append(x)
+        if len(th) >= 200:
+            for y in th:
+                y.join()
+            th = []
+    for y in th:
+        y.join()
+    for ip in sorted(found):
+        if is_samsung_tv(ip):
+            return ip
+    return None
+
+def send_wol(mac):
+    """Send a Wake-on-LAN magic packet to the MAC (broadcast)."""
+    mac = re.sub(r"[^0-9a-fA-F]", "", mac)
+    if len(mac) != 12:
+        return
+    packet = b"\xff" * 6 + bytes.fromhex(mac) * 16
+    for dest in ("255.255.255.255", "<broadcast>"):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            s.sendto(packet, (dest, 9))
+            s.sendto(packet, (dest, 7))
+            s.close()
+        except Exception:
+            pass
+
+def resolve_target(args):
+    """Work out the TV's IP, waking it first if asked. Returns an IP string or exits."""
+    deadline = time.time() + max(0, args.wait)
+    # optional wake
+    if args.wake_mac:
+        print("waking TV %s ..." % args.wake_mac, flush=True)
+        send_wol(args.wake_mac)
+    # a concrete IP was given and it answers -> use it
+    if args.tv != "auto":
+        if tcp_open(args.tv, 8001) or tcp_open(args.tv, 9197):
+            return args.tv
+        # given IP is not up (yet); fall through to discovery/wait
+    # discover, retrying until the wait deadline (covers a TV still booting)
+    while True:
+        if args.wake_mac:
+            send_wol(args.wake_mac)
+        ip = discover_tv()
+        if ip:
+            return ip
+        if time.time() >= deadline:
+            if args.tv != "auto":
+                print("TV not found; using the address given: %s" % args.tv, flush=True)
+                return args.tv
+            sys.exit("No Samsung TV found on the network (is it on?).")
+        time.sleep(4)
+
+# ---------- HTTP serving + DLNA control ----------
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -90,7 +241,6 @@ def state(tv):
     return m.group(1) if m else "?"
 
 def daemonize(logpath):
-    # double-fork so the process fully detaches from the controlling SSH session
     if os.fork() > 0:
         os._exit(0)
     os.setsid()
@@ -107,7 +257,9 @@ def main():
     global FILE
     ap = argparse.ArgumentParser()
     ap.add_argument("file")
-    ap.add_argument("--tv", default="192.168.89.9")
+    ap.add_argument("--tv", default="auto", help='TV IP, or "auto" to discover it (default)')
+    ap.add_argument("--wake-mac", default="", help="send Wake-on-LAN to this MAC first and wait for the TV")
+    ap.add_argument("--wait", type=int, default=60, help="seconds to wait for the TV to appear (default 60)")
     ap.add_argument("--port", type=int, default=8808)
     ap.add_argument("--loop", action="store_true")
     ap.add_argument("--daemon", action="store_true")
@@ -118,7 +270,10 @@ def main():
         sys.exit("no such file: " + FILE)
     if a.daemon:
         daemonize(a.log)
-    tv = a.tv + ":9197"; ip = local_ip(a.tv)
+
+    tv_ip = resolve_target(a)
+    tv = tv_ip + ":9197"
+    ip = local_ip(tv_ip)
     srv = TServer(("0.0.0.0", a.port), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = "http://{}:{}/{}".format(ip, a.port, urllib.request.quote(os.path.basename(FILE)))
@@ -126,15 +281,12 @@ def main():
     push(tv, url, os.path.basename(FILE))
     print("pushed to TV; state now: {}".format(state(tv)), flush=True)
     if a.loop:
-        # repeat forever: re-push whenever playback has ended
         time.sleep(8)
         while True:
-            st = state(tv)
-            if st in ("STOPPED", "NO_MEDIA_PRESENT", "PAUSED_PLAYBACK"):
+            if state(tv) in ("STOPPED", "NO_MEDIA_PRESENT", "PAUSED_PLAYBACK"):
                 push(tv, url, os.path.basename(FILE))
             time.sleep(5)
     else:
-        # play ONCE: wait for playback to begin, then for it to finish, then exit
         began = False
         t0 = time.time()
         while time.time() - t0 < 25:

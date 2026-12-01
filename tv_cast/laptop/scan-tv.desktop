@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Scan for TVs
+Comment=Find Samsung / DLNA TVs on the network
+Exec=gnome-terminal "--title=TV Scan" -- /home/youssef/.local/bin/scan-tv-window
+Icon=video-display
+Terminal=false
+Categories=Utility;

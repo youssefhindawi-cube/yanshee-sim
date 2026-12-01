@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""scan-tv - find Samsung / DLNA Smart TVs on the local network.
+
+Pure standard library, read-only (never connects to or casts anything).
+  1. SSDP M-SEARCH for UPnP MediaRenderer / DIAL devices.
+  2. A fast TCP probe of ports 8001 (Samsung remote API) and 9197 (DLNA) on every
+     host in the local subnet.
+  3. Reads each candidate's device description and keeps only real TVs
+     (a Samsung SmartTV, or a DLNA MediaRenderer whose maker is a TV brand).
+
+Prints each TV with the exact command to cast to it.
+"""
+import socket, subprocess, threading, ipaddress, urllib.request, struct, time, re, json
+
+SKIP_IFACES = ("docker", "br-", "veth", "virbr", "tailscale", "lo")
+TV_BRANDS = ("samsung", "lg electronics", "lg elec", "sony", "tcl", "hisense",
+             "panasonic", "philips", "vizio", "sharp", "skyworth", "toshiba", "roku")
+
+def interfaces():
+    out = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"],
+                         capture_output=True, text=True).stdout
+    res = []
+    for line in out.splitlines():
+        m = re.search(r"\d+:\s+(\S+)\s+inet\s+([0-9.]+)/(\d+)", line)
+        if m and not m.group(1).startswith(SKIP_IFACES):
+            res.append((m.group(1), m.group(2), int(m.group(3))))
+    return res
+
+def run_pool(func, items, cap=512):
+    th = []
+    for it in items:
+        t = threading.Thread(target=func, args=(it,)); t.start(); th.append(t)
+        if len(th) >= cap:
+            for x in th:
+                x.join()
+            th = []
+    for x in th:
+        x.join()
+
+def ssdp_search(local_ip, timeout=4):
+    found = {}
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        except Exception:
+            pass
+        s.bind(("", 1900))  # ufw admits replies when we listen on 1900
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                     struct.pack("4s4s", socket.inet_aton("239.255.255.250"), socket.inet_aton(local_ip)))
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local_ip))
+        s.settimeout(1)
+        for st in ("urn:schemas-upnp-org:device:MediaRenderer:1",
+                   "urn:dial-multiscreen-org:service:dial:1"):
+            for _ in range(2):
+                s.sendto(('M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n'
+                          'MAN: "ssdp:discover"\r\nMX: 2\r\nST: %s\r\n\r\n' % st).encode(),
+                         ("239.255.255.250", 1900))
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                d, a = s.recvfrom(4096)
+            except socket.timeout:
+                continue
+            t = d.decode(errors="ignore")
+            if t.startswith("HTTP/1.1 200"):
+                loc = re.search(r"^LOCATION:\s*(.*)$", t, re.I | re.M)
+                found.setdefault(a[0], loc.group(1).strip() if loc else "")
+        s.close()
+    except Exception:
+        pass
+    return found
+
+def tcp_open(ip, port, timeout=0.8):
+    s = socket.socket(); s.settimeout(timeout)
+    try:
+        return s.connect_ex((ip, port)) == 0
+    except Exception:
+        return False
+    finally:
+        s.close()
+
+def http_get(url, timeout=3):
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.read().decode(errors="ignore")
+    except Exception:
+        return None
+
+def samsung_info(ip):
+    body = http_get("http://%s:8001/api/v2/" % ip)
+    if not body:
+        return None
+    try:
+        d = json.loads(body).get("device", {})
+    except Exception:
+        return None
+    if not (d.get("modelName") or "samsung" in (d.get("type", "") + d.get("name", "")).lower()):
+        return None
+    return {"brand": "Samsung", "model": d.get("modelName") or "",
+            "name": d.get("name") or "", "power": d.get("PowerState") or ""}
+
+def upnp_tv(xml):
+    if not xml:
+        return None
+    def tag(t):
+        m = re.search(r"<%s>([^<]*)" % t, xml)
+        return m.group(1).strip() if m else ""
+    manuf = tag("manufacturer"); fname = tag("friendlyName"); model = tag("modelName")
+    dtype = tag("deviceType")
+    if "microsoft" in manuf.lower() or "windows" in (fname + model).lower():
+        return None
+    is_tv = any(b in manuf.lower() for b in TV_BRANDS) or "tv" in fname.lower() or \
+            "tv" in model.lower() or "dialreceiver" in dtype.lower()
+    if not is_tv:
+        return None
+    brand = next((b.split()[0].title() for b in TV_BRANDS if b in manuf.lower()), "")
+    return {"brand": brand, "model": model, "name": fname, "power": ""}
+
+def ip_key(s):
+    try:
+        return tuple(int(p) for p in s.split("."))
+    except Exception:
+        return (999,)
+
+def main():
+    ifaces = interfaces()
+    if not ifaces:
+        print("No active network interface found.")
+        return
+    print("Scanning the network for TVs ...\n")
+
+    ssdp = {}
+    for _, ip, _ in ifaces:
+        ssdp.update(ssdp_search(ip))
+
+    targets = set(ssdp.keys())
+    for _, ip, pfx in ifaces:
+        net = ipaddress.ip_network("%s/%d" % (ip, pfx), strict=False)
+        if net.num_addresses <= 1024:
+            targets.update(str(h) for h in net.hosts())
+
+    candidates, lock = set(), threading.Lock()
+    def probe(ip):
+        if tcp_open(ip, 8001) or tcp_open(ip, 9197):
+            with lock:
+                candidates.add(ip)
+    run_pool(probe, targets)
+    candidates.update(ssdp.keys())
+
+    results = {}
+    reslock = threading.Lock()
+    def identify(ip):
+        info = samsung_info(ip)
+        if not info:
+            xml = http_get("http://%s:9197/dmr" % ip) or http_get("http://%s:9197/" % ip)
+            if not xml and ssdp.get(ip):
+                xml = http_get(ssdp[ip])
+            info = upnp_tv(xml)
+        if info:
+            with reslock:
+                results[ip] = info
+    run_pool(identify, candidates, cap=64)
+
+    if not results:
+        print("No TVs found on this network.")
+        print("Check that the laptop and the TV are on the same Wi-Fi and the TV is on.")
+        return
+
+    print("Found %d TV(s):\n" % len(results))
+    for ip in sorted(results, key=ip_key):
+        i = results[ip]
+        print("  %s TV at %s" % (i["brand"] or "DLNA", ip))
+        if i["name"]:
+            print("     name:  %s" % i["name"])
+        if i["model"]:
+            print("     model: %s" % i["model"])
+        if i["power"]:
+            print("     power: %s" % i["power"])
+        print("     cast:  dlna-push <file> --tv %s" % ip)
+        print()
+    print("To cast from the robot, set --tv to the IP above in rcast-slideshow.service.")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\ncancelled")

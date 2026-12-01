@@ -1,13 +1,15 @@
 [Unit]
-Description=Robot casts a slideshow to the TV over DLNA (plays once)
+Description=Robot casts a slideshow to the TV over DLNA (finds the TV itself, plays once)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=pi
-# Plays the slideshow ONCE, then exits. Remove nothing to loop; add --loop to repeat.
-ExecStart=/usr/bin/python3 /home/pi/rcast.py /home/pi/robot-slideshow.mp4 --tv 192.168.89.9
+# --tv auto discovers the Samsung TV's current IP (survives DHCP changes).
+# --wake-mac sends Wake-on-LAN first (needs the TV's "Power On with Mobile" / network-standby setting on).
+# --wait 90 gives the TV time to boot and join Wi-Fi. Remove --wake-mac to never wake it.
+ExecStart=/usr/bin/python3 /home/pi/rcast.py /home/pi/robot-slideshow.mp4 --tv auto --wake-mac 20:15:DE:2C:84:86 --wait 90
 Restart=no
 
 [Install]
