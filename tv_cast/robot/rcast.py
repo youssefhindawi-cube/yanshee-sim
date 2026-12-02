@@ -108,19 +108,21 @@ def discover_tv(timeout=6):
             pass
     found = []
     lock = threading.Lock()
-    def probe(ip):
-        if tcp_open(ip, 8001):
+    idx = [0]
+    def worker():
+        while True:
             with lock:
-                found.append(ip)
-    th = []
-    for t in targets:
-        x = threading.Thread(target=probe, args=(t,)); x.start(); th.append(x)
-        if len(th) >= 200:
-            for y in th:
-                y.join()
-            th = []
-    for y in th:
-        y.join()
+                i = idx[0]; idx[0] += 1
+            if i >= len(targets):
+                return
+            if tcp_open(targets[i], 8001):
+                with lock:
+                    found.append(targets[i])
+    workers = [threading.Thread(target=worker) for _ in range(40)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
     for ip in sorted(found):
         if is_samsung_tv(ip):
             return ip

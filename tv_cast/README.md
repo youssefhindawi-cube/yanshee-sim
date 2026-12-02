@@ -27,14 +27,16 @@ with the robot (Raspberry Pi, Raspbian Stretch, Python 3.5) at `192.168.89.80`.
   Samsung TV's current IP, so a changed DHCP address does not matter. No need to edit the service when the
   address changes. `--wait N` makes it wait up to N seconds for the TV to appear (e.g. while it boots).
 - **The robot can wake the TV.** Wake-on-LAN does not work on this TV, but the Samsung remote API does.
-  Pair the robot once (TV on, approve the on-screen prompt):
+  Pair the robot with the TV once, with the dedicated tool (TV ON, approve the prompt on the TV screen):
 
-        ssh pi@raspberrypi.local 'python3 ~/rcast.py --pair --tv auto'
+        ssh pi@raspberrypi.local 'python3 ~/tv-pair.py'
 
-  That saves a token to `~/.tv-token` on the robot. After that, if the TV is in standby the caster wakes it
-  automatically (`samsung_power_key` over the WebSocket, using the token) before casting. Requirements: the
-  TV in network standby (not switched off at the wall) with its network-standby setting on, and the robot and
-  TV on the same network. If the token is missing, it falls back to waiting (`--wait N`) for a manual power-on.
+  `tv-pair.py` scans the network, finds the Samsung TV, connects, triggers the "Allow" prompt, and on approval
+  saves the token to `~/.tv-token` (and the TV's IP/MAC/model to `~/.tv-cast.json`). After that, if the TV is in
+  standby the caster wakes it automatically (the remote-API power key over the WebSocket, using the token)
+  before casting. Requirements: the TV in network standby (not switched off at the wall) with its network-standby
+  setting on, and the robot and TV on the same network. If the token is missing, the caster falls back to waiting
+  (`--wait N`) for a manual power-on. (`rcast.py --pair` does the same pairing without the scan.)
 
 ## Robot casts to the TV (the main use)
 
@@ -72,10 +74,16 @@ app), then start the service again.
 ## Files
 
 ### robot/ (runs on the Yanshee, Python 3.5, stdlib only)
-- `rcast.py` — DLNA video caster. `rcast.py <file> [--tv auto|<ip>] [--wake-mac <MAC>] [--wait N] [--loop] [--daemon]`.
-  Default: discovers the TV, plays once and exits.
-- `rcast-slideshow.service` — systemd unit. Finds the TV (`--tv auto`), wakes it (`--wake-mac`), plays once,
-  manual start, not enabled on boot.
+- `rcast.py` — DLNA video caster. `rcast.py <file> [--tv auto|<ip>] [--wait N] [--loop] [--daemon]`.
+  Default: discovers the TV, wakes it from standby (using the paired token), plays once and exits.
+- `tv-pair.py` — **pair the robot with a new TV in one command.** Scans the network, finds the Samsung TV,
+  connects, triggers the "Allow" prompt on the TV (you approve it), captures the token and saves it to
+  `~/.tv-token` (and the TV's IP/MAC/model to `~/.tv-cast.json`). After this the caster can wake and cast.
+  `tv-pair.py [--tv <ip>] [--name YansheeRobot] [--wait 60] [--test]`. The client name must match `rcast.py`'s
+  `WAKE_NAME` so the token is reused for waking (both default to `YansheeRobot`). The TV must be ON to pair
+  (the prompt shows on screen); the tool waits for it to come on.
+- `rcast-slideshow.service` — systemd unit. Finds the TV (`--tv auto`), wakes it, plays once, manual start,
+  not enabled on boot.
 
 ### laptop/ (helpers for the laptop; most need Python 3.6+, some need ffmpeg or Firefox)
 - `tvcast` — one app: web control panel + CLI for an image slideshow, a video, etc.
